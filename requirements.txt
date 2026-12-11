@@ -1,0 +1,7 @@
+# Codespaces / 本地只需要这些（提交任务用，不需要 GPU 依赖）
+modal>=0.73.0
+huggingface_hub>=0.24.0
+
+# 说明：GPU 侧的 torch/transformers/peft/bitsandbytes
+# 在 test_moe_quant.py 与 train_qlora.py 的 modal.Image 里安装，
+# 不要写在这里，否则本地会白装几个 G 的 CUDA 包。
