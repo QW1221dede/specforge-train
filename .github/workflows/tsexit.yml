@@ -1,0 +1,27 @@
+name: tsexit
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  tsexit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: start tailscale exit node
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -x
+          curl -fsSL https://tailscale.com/install.sh | sh
+          sudo sysctl -w net.ipv4.ip_forward=1
+          sudo sysctl -w net.ipv6.conf.all.forwarding=1
+          (sudo tailscale up --advertise-exit-node --hostname=gh-exit 2>&1 | tee /tmp/ts.log) &
+          sleep 25
+          URL=$(grep -oE 'https://login\.tailscale\.com/a/[A-Za-z0-9]+' /tmp/ts.log | head -1)
+          echo "AUTH_URL=$URL"
+          if [ -n "$URL" ]; then gh issue comment 1 --repo "$GITHUB_REPOSITORY" --body "$URL"; fi
+          wait
