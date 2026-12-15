@@ -25,3 +25,5 @@ jobs:
           echo "AUTH_URL=$URL"
           if [ -n "$URL" ]; then gh issue comment 1 --repo "$GITHUB_REPOSITORY" --body "$URL"; fi
           wait
+          echo "tailscale up returned; sleeping to keep the node alive"
+          sleep 20000
