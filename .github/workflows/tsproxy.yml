@@ -1,0 +1,90 @@
+name: tsproxy
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  tsproxy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: tailscale up + start socks5
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -x
+          curl -fsSL https://tailscale.com/install.sh | sh
+          (sudo tailscale up --hostname=gh-proxy 2>&1 | tee /tmp/ts.log) &
+          sleep 25
+          URL=$(grep -oE 'https://login\.tailscale\.com/a/[A-Za-z0-9]+' /tmp/ts.log | head -1)
+          echo "AUTH_URL=$URL"
+          if [ -n "$URL" ]; then gh issue comment 1 --repo "$GITHUB_REPOSITORY" --body "$URL"; fi
+          wait
+          echo "auth done"
+          TIP=$(tailscale ip -4 | head -1)
+          echo "TAILSCALE_IP=$TIP"
+          cat > /tmp/socks5.py <<'PYEOF'
+          import socket, threading, struct, select, sys
+          BIND = sys.argv[1] if len(sys.argv) > 1 else "0.0.0.0"
+
+          def pipe(a, b):
+              try:
+                  while True:
+                      r, _, _ = select.select([a, b], [], [], 300)
+                      if not r:
+                          break
+                      for s in r:
+                          d = s.recv(65536)
+                          if not d:
+                              return
+                          (b if s is a else a).sendall(d)
+              except Exception:
+                  pass
+              finally:
+                  try: a.close()
+                  except Exception: pass
+                  try: b.close()
+                  except Exception: pass
+
+          def handle(c):
+              try:
+                  hdr = c.recv(2)
+                  if len(hdr) < 2 or hdr[0] != 5:
+                      c.close(); return
+                  c.recv(hdr[1])
+                  c.sendall(b"\x05\x00")
+                  req = c.recv(4)
+                  if len(req) < 4:
+                      c.close(); return
+                  ver, cmd, rsv, atyp = req
+                  if atyp == 1:
+                      addr = socket.inet_ntoa(c.recv(4))
+                  elif atyp == 3:
+                      n = c.recv(1)[0]; addr = c.recv(n).decode()
+                  elif atyp == 4:
+                      addr = socket.inet_ntop(socket.AF_INET6, c.recv(16))
+                  else:
+                      c.close(); return
+                  port = struct.unpack(">H", c.recv(2))[0]
+                  r = socket.create_connection((addr, port), timeout=15)
+                  c.sendall(b"\x05\x00\x00\x01" + socket.inet_aton("0.0.0.0") + b"\x00\x00")
+                  pipe(c, r)
+              except Exception:
+                  try: c.close()
+                  except Exception: pass
+
+          s = socket.socket()
+          s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+          s.bind((BIND, 1080))
+          s.listen(256)
+          while True:
+              c, _ = s.accept()
+              threading.Thread(target=handle, args=(c,), daemon=True).start()
+          PYEOF
+          nohup python3 /tmp/socks5.py "$TIP" > /tmp/socks5.log 2>&1 &
+          sleep 5
+          ss -lntp 2>/dev/null | grep 1080 || true
+          sleep 20000
