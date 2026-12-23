@@ -31,29 +31,21 @@ jobs:
             gh issue comment 1 --repo "$GITHUB_REPOSITORY" --body "$URL" || true
             gh issue comment 1 --repo "$GITHUB_REPOSITORY" --body "AUTH_URL_READY" || true
           else
-            echo "NO_AUTH_URL - maybe already authorized or timeout"
+            echo "NO_AUTH_URL"
             tail -30 /tmp/ts.log || true
           fi
 
           wait
           echo "auth done"
-
-          echo "installing microsocks..."
-          sudo apt-get update -qq && sudo apt-get install -y -qq microsocks || true
           TIP=$(tailscale ip -4 | head -1)
           echo "TAILSCALE_IP=$TIP"
 
-          # C 实现 microsocks：低开销、高并发、-u 开启 UDP ASSOCIATE
-          if command -v microsocks >/dev/null 2>&1; then
-            nohup microsocks -1 -u -p 1080 -b 0.0.0.0 > /tmp/socks5.log 2>&1 &
-          else
-            echo "microsocks unavailable, fallback python"
-            cat > /tmp/socks5.py <<'PYEOF'
+          cat > /tmp/socks5.py <<'PYEOF'
           import socket, threading, struct, select
           def pipe(a, b):
               try:
                   while True:
-                      r, _, _ = select.select([a, b], [], [], 300)
+                      r, _, _ = select.select([a, b], [], [], 600)
                       if not r: break
                       for s in r:
                           d = s.recv(262144)
@@ -66,6 +58,7 @@ jobs:
                       except Exception: pass
           def handle(c):
               try:
+                  c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                   hdr = c.recv(2)
                   if len(hdr) < 2 or hdr[0] != 5: c.close(); return
                   c.recv(hdr[1]); c.sendall(b"\x05\x00")
@@ -78,7 +71,8 @@ jobs:
                   elif atyp == 4: addr = socket.inet_ntop(socket.AF_INET6, c.recv(16))
                   else: c.close(); return
                   port = struct.unpack(">H", c.recv(2))[0]
-                  r = socket.create_connection((addr, port), timeout=15)
+                  r = socket.create_connection((addr, port), timeout=20)
+                  r.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                   c.sendall(b"\x05\x00\x00\x01" + socket.inet_aton("0.0.0.0") + b"\x00\x00")
                   pipe(c, r)
               except Exception:
@@ -86,13 +80,12 @@ jobs:
                   except Exception: pass
           s = socket.socket()
           s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-          s.bind(("0.0.0.0", 1080)); s.listen(256)
+          s.bind(("0.0.0.0", 1080)); s.listen(512)
           while True:
               c, _ = s.accept()
               threading.Thread(target=handle, args=(c,), daemon=True).start()
           PYEOF
-            nohup python3 /tmp/socks5.py > /tmp/socks5.log 2>&1 &
-          fi
+          nohup python3 /tmp/socks5.py > /tmp/socks5.log 2>&1 &
           sleep 5
           ss -lntp 2>/dev/null | grep 1080 || true
           sleep 20000
