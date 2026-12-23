@@ -11,15 +11,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
-      - name: tailscale up + start socks5
+      - name: tailscale up + start fast socks5
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -x
           curl -fsSL https://tailscale.com/install.sh | sh
+          sudo apt-get update -qq && sudo apt-get install -y -qq microsocks || true
+
           (sudo tailscale up --hostname=gh-proxy 2>&1 | tee /tmp/ts.log) &
 
-          # 最多等 120 秒，每 3 秒找一次授权 URL
           URL=""
           for i in $(seq 1 40); do
             URL=$(grep -oE 'https://login\.tailscale\.com/a/[A-Za-z0-9]+' /tmp/ts.log 2>/dev/null | head -1)
@@ -31,7 +32,7 @@ jobs:
             gh issue comment 1 --repo "$GITHUB_REPOSITORY" --body "$URL" || true
             gh issue comment 1 --repo "$GITHUB_REPOSITORY" --body "AUTH_URL_READY" || true
           else
-            echo "NO_AUTH_URL - 可能已授权或超时"
+            echo "NO_AUTH_URL - maybe already authorized or timeout"
             tail -30 /tmp/ts.log || true
           fi
 
@@ -39,7 +40,13 @@ jobs:
           echo "auth done"
           TIP=$(tailscale ip -4 | head -1)
           echo "TAILSCALE_IP=$TIP"
-          cat > /tmp/socks5.py <<'PYEOF'
+
+          # C 实现 microsocks：低开销、高并发、-u 开启 UDP ASSOCIATE
+          if command -v microsocks >/dev/null 2>&1; then
+            nohup microsocks -1 -u -p 1080 -b 0.0.0.0 > /tmp/socks5.log 2>&1 &
+          else
+            echo "microsocks unavailable, fallback python"
+            cat > /tmp/socks5.py <<'PYEOF'
           import socket, threading, struct, select
           def pipe(a, b):
               try:
@@ -47,7 +54,7 @@ jobs:
                       r, _, _ = select.select([a, b], [], [], 300)
                       if not r: break
                       for s in r:
-                          d = s.recv(65536)
+                          d = s.recv(262144)
                           if not d: return
                           (b if s is a else a).sendall(d)
               except Exception: pass
@@ -82,7 +89,8 @@ jobs:
               c, _ = s.accept()
               threading.Thread(target=handle, args=(c,), daemon=True).start()
           PYEOF
-          nohup python3 /tmp/socks5.py > /tmp/socks5.log 2>&1 &
+            nohup python3 /tmp/socks5.py > /tmp/socks5.log 2>&1 &
+          fi
           sleep 5
           ss -lntp 2>/dev/null | grep 1080 || true
           sleep 20000
